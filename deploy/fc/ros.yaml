@@ -1,0 +1,122 @@
+ROSTemplateFormatVersion: '2015-09-01'
+Description: Private Vora verification and HLS workers for FC 3.0
+Parameters:
+  Image:
+    Type: String
+    Description: Same-region ACR image, with an immutable tag
+  AcrInstanceId:
+    Type: String
+    Default: ''
+    Description: Set for an ACR Enterprise Edition repository
+  Bucket:
+    Type: String
+    Description: OSS bucket in the same region as both functions
+  Prefix:
+    Type: String
+    Default: 'vora/'
+    Description: Dedicated OSS directory matching the host configuration, e.g. team/media/
+  Profile:
+    Type: String
+    Default: ''
+    Description: Leave empty to use the image's built-in recipe. A custom identifier must match the host.
+  MaxMediaSeconds:
+    Type: String
+    Default: '7200'
+    Description: Duration budget in whole seconds for audio and video. Zero disables the budget.
+  VerifyRole:
+    Type: String
+    Description: RAM role ARN for vora-verify
+  TranscodeRole:
+    Type: String
+    Description: RAM role ARN for vora-transcode
+Conditions:
+  IsEnterprise:
+    Fn::Not:
+      - Fn::Equals:
+          - Ref: AcrInstanceId
+          - ''
+Resources:
+  Verify:
+    Type: ALIYUN::FC3::Function
+    Properties:
+      FunctionName: vora-verify
+      Runtime: custom-container
+      Handler: handler
+      Role:
+        Ref: VerifyRole
+      InternetAccess: false
+      InstanceConcurrency: 1
+      Cpu: 1
+      MemorySize: 1024
+      DiskSize: 512
+      Timeout: 3600
+      CustomContainerConfig:
+        Image:
+          Ref: Image
+        Port: 9000
+        AcrInstanceId:
+          Fn::If:
+            - IsEnterprise
+            - Ref: AcrInstanceId
+            - Ref: 'ALIYUN::NoValue'
+      EnvironmentVariables:
+        VORA_MODE: verify
+        VORA_MAX_MEDIA_SECONDS:
+          Ref: MaxMediaSeconds
+        VORA_REGION:
+          Ref: 'ALIYUN::Region'
+        VORA_BUCKET:
+          Ref: Bucket
+        VORA_PREFIX:
+          Ref: Prefix
+  VerifyTasks:
+    Type: ALIYUN::FC3::AsyncInvokeConfig
+    DependsOn: Verify
+    Properties:
+      FunctionName: vora-verify
+      AsyncTask: true
+      MaxAsyncRetryAttempts: 0
+      MaxAsyncEventAgeInSeconds: 300
+  Transcode:
+    Type: ALIYUN::FC3::Function
+    Properties:
+      FunctionName: vora-transcode
+      Runtime: custom-container
+      Handler: handler
+      Role:
+        Ref: TranscodeRole
+      InternetAccess: false
+      InstanceConcurrency: 1
+      Cpu: 4
+      MemorySize: 4096
+      DiskSize: 512
+      Timeout: 86400
+      CustomContainerConfig:
+        Image:
+          Ref: Image
+        Port: 9000
+        AcrInstanceId:
+          Fn::If:
+            - IsEnterprise
+            - Ref: AcrInstanceId
+            - Ref: 'ALIYUN::NoValue'
+      EnvironmentVariables:
+        VORA_MODE: transcode
+        VORA_PROFILE:
+          Ref: Profile
+        VORA_MAX_MEDIA_SECONDS:
+          Ref: MaxMediaSeconds
+        VORA_REGION:
+          Ref: 'ALIYUN::Region'
+        VORA_BUCKET:
+          Ref: Bucket
+        VORA_PREFIX:
+          Ref: Prefix
+  TranscodeTasks:
+    Type: ALIYUN::FC3::AsyncInvokeConfig
+    DependsOn: Transcode
+    Properties:
+      FunctionName: vora-transcode
+      AsyncTask: true
+      MaxAsyncRetryAttempts: 0
+      MaxAsyncEventAgeInSeconds: 1800

@@ -1,0 +1,12 @@
+/.env
+/.env.*
+!/.env.example
+*.test
+*.exe
+*.log
+*.zip
+/web/*.tgz
+node_modules/
+dist/
+coverage/
+.tmp/

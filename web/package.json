@@ -1,0 +1,35 @@
+{
+  "name": "@vora/sdk",
+  "version": "0.2.0",
+  "license": "MIT",
+  "type": "module",
+  "description": "Browser SDK for Vora uploads, assets and authenticated HLS playback",
+  "sideEffects": false,
+  "files": [
+    "dist/{assets,checkpoint,core,hash-worker,index,player,transfer,upload}.{js,d.ts}",
+    "dist/LICENSE",
+    "dist/noble-LICENSE"
+  ],
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": "./dist/index.js",
+    "./upload": "./dist/upload.js",
+    "./player": "./dist/player.js",
+    "./assets": "./dist/assets.js",
+    "./hash-worker.js": "./dist/hash-worker.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node build.mjs",
+    "prepack": "npm run build",
+    "test": "npm run build && node --test test/*.test.mjs && node test/package.mjs"
+  },
+  "dependencies": {
+    "hls.js": "^1.6.0"
+  },
+  "devDependencies": {
+    "@noble/hashes": "^1.8.0",
+    "esbuild": "^0.28.2",
+    "fake-indexeddb": "^6.0.0",
+    "typescript": "~5.9.3"
+  }
+}

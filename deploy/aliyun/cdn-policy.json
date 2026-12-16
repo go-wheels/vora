@@ -1,0 +1,25 @@
+{
+  "Version": "1",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["oss:GetObject"],
+      "Resource": [
+        "acs:oss:*:ACCOUNT_ID:VORA_BUCKET/vora/original/*",
+        "acs:oss:*:ACCOUNT_ID:VORA_BUCKET/vora/vod/*/*",
+        "acs:oss:*:ACCOUNT_ID:VORA_BUCKET/vora/cover/*.jpg"
+      ]
+    },
+    {
+      "Effect": "Deny",
+      "Action": ["oss:*"],
+      "Resource": ["acs:oss:*:ACCOUNT_ID:VORA_BUCKET/vora/task/*"]
+    },
+    {
+      "Effect": "Deny",
+      "Action": ["oss:ListObjects"],
+      "Resource": ["acs:oss:*:ACCOUNT_ID:VORA_BUCKET"],
+      "Condition": {"StringLike": {"oss:Prefix": ["vora/*"]}}
+    }
+  ]
+}

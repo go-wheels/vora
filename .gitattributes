@@ -1,0 +1,4 @@
+# Auto detect text files and perform LF normalization
+* text=auto
+internal/queries/*.sql text eol=lf
+internal/db/*.go text eol=lf linguist-generated=true

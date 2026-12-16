@@ -1,0 +1,19 @@
+{
+  "Version": "1",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["oss:GetObject"],
+      "Resource": ["acs:oss:*:ACCOUNT_ID:VORA_BUCKET/vora/original/*"]
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["oss:PutObject"],
+      "Resource": [
+        "acs:oss:*:ACCOUNT_ID:VORA_BUCKET/vora/vod/*/*",
+        "acs:oss:*:ACCOUNT_ID:VORA_BUCKET/vora/cover/*.jpg",
+        "acs:oss:*:ACCOUNT_ID:VORA_BUCKET/vora/task/*.json"
+      ]
+    }
+  ]
+}

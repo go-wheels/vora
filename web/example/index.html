@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Vora · 媒资库</title>
+  <link rel="stylesheet" href="/demo.css">
+  <script type="importmap">{"imports":{"hls.js":"/dist/demo-hls.mjs"}}</script>
+  <script type="module" src="/demo.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true">
+      <path fill="#155847" d="M0 4h10l6 13 6-13h10L20 28h-8z"/>
+      <path fill="#9adb76" d="M22 4h10L20 28l-5-10z"/>
+    </svg>Vora</div>
+    <span>浏览器 SDK 示例</span>
+  </header>
+  <main>
+    <section>
+      <div class="heading"><h1>媒资库 <span id="count"></span></h1><button id="refresh">刷新</button></div>
+      <div id="drop">
+        <div class="heading">
+          <strong id="filename">拖入文件或从设备选择</strong>
+          <input type="file" id="file" hidden>
+          <button class="primary" id="choose">选择文件</button>
+        </div>
+        <label><input type="checkbox" id="skip"> 跳过秒传检查</label>
+        <div id="upload" hidden>
+          <progress id="bar" max="1" value="0"></progress>
+          <div class="heading">
+            <span id="phase" role="status"></span>
+            <div><button id="pause">暂停</button> <button id="cancel">取消</button></div>
+          </div>
+        </div>
+      </div>
+      <p id="message" role="status"></p>
+      <form id="filter">
+        <input id="query" type="search" aria-label="文件名" placeholder="搜索文件名">
+        <select id="kind" aria-label="媒资类型">
+          <option value="">全部类型</option><option value="audio">音频</option>
+          <option value="video">视频</option><option value="file">通用文件</option>
+        </select>
+        <select id="state" aria-label="状态">
+          <option value="">全部状态</option><option value="ready">可用</option>
+          <option value="processing">处理中</option><option value="failed">失败</option>
+          <option value="offline">已下架</option><option value="trashed">回收站</option>
+        </select>
+        <button>搜索</button>
+      </form>
+      <div id="list" aria-label="媒资列表"></div>
+      <div class="heading" id="pages" hidden>
+        <button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button>
+      </div>
+    </section>
+    <aside>
+      <div class="preview">
+        <svg id="mark" width="84" height="84" viewBox="0 0 80 80" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+          <rect x="5" y="14" width="70" height="52" rx="7"/><path d="M33 29v22l19-11z" fill="currentColor"/>
+          <path d="M14 21h8m4 0h8m4 0h8m4 0h8m4 0h4M14 59h8m4 0h8m4 0h8m4 0h8m4 0h4"/>
+        </svg>
+        <svg id="wave" width="96" height="80" viewBox="0 0 96 80" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" aria-hidden="true" hidden>
+          <path d="M8 35v10m10-21v32m10-44v56m10-39v22m10-31v40m10-53v66m10-47v28m10-36v44m10-31v18"/>
+        </svg>
+        <video id="video" controls playsinline preload="metadata" hidden></video>
+        <audio id="audio" controls preload="metadata" hidden></audio>
+      </div>
+      <div class="details">
+        <h2 id="name">选择媒资</h2>
+        <p id="info">选择媒资查看详情，音频与视频可在这里播放。</p>
+        <div id="actions"></div>
+      </div>
+    </aside>
+  </main>
+</body>
+</html>

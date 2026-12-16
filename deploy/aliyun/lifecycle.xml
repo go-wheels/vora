@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<LifecycleConfiguration>
+  <Rule>
+    <ID>vora-unfinished-uploads</ID>
+    <Prefix>vora/original/</Prefix>
+    <Status>Enabled</Status>
+    <AbortMultipartUpload><Days>3</Days></AbortMultipartUpload>
+  </Rule>
+  <Rule>
+    <ID>vora-task-expiration</ID>
+    <Prefix>vora/task/</Prefix>
+    <Status>Enabled</Status>
+    <Expiration><Days>7</Days></Expiration>
+  </Rule>
+</LifecycleConfiguration>

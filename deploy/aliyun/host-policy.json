@@ -1,0 +1,47 @@
+{
+  "Version": "1",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["oss:PutObject", "oss:ListParts", "oss:AbortMultipartUpload", "oss:GetObject", "oss:DeleteObject"],
+      "Resource": ["acs:oss:*:ACCOUNT_ID:VORA_BUCKET/vora/original/*"]
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["oss:ListObjects"],
+      "Resource": ["acs:oss:*:ACCOUNT_ID:VORA_BUCKET"],
+      "Condition": {"StringLike": {"oss:Prefix": ["vora/vod/*/"]}}
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["oss:DeleteObject"],
+      "Resource": [
+        "acs:oss:*:ACCOUNT_ID:VORA_BUCKET/vora/vod/*/*",
+        "acs:oss:*:ACCOUNT_ID:VORA_BUCKET/vora/cover/*.jpg"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["oss:GetObject", "oss:DeleteObject"],
+      "Resource": ["acs:oss:*:ACCOUNT_ID:VORA_BUCKET/vora/task/*.json"]
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["fc:InvokeFunction"],
+      "Resource": [
+        "acs:fc:REGION:ACCOUNT_ID:functions/vora-verify",
+        "acs:fc:REGION:ACCOUNT_ID:functions/vora-verify/LATEST",
+        "acs:fc:REGION:ACCOUNT_ID:functions/vora-transcode",
+        "acs:fc:REGION:ACCOUNT_ID:functions/vora-transcode/LATEST"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["fc:GetAsyncTask"],
+      "Resource": [
+        "acs:fc:REGION:ACCOUNT_ID:functions/vora-verify/async-tasks/vora-*",
+        "acs:fc:REGION:ACCOUNT_ID:functions/vora-transcode/async-tasks/vora-*"
+      ]
+    }
+  ]
+}
