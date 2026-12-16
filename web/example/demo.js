@@ -23,7 +23,7 @@ function message(text = '', error = false) {
   $('message').textContent = text;
 }
 function problem(error) {
-  if (error.code === 'canceled' || error.name === 'AbortError') return;
+  if (error.code === 'canceled' || error.code === 'detached' || error.name === 'AbortError') return;
   const refs = error.references?.map(ref => [ref.type, ref.id, ref.slot].join('/')).join('、');
   message(refs ? '请先解除引用（' + refs + '）' : error.message, true);
 }
@@ -176,6 +176,22 @@ async function upload(file, options = { skipProof: $('skip').checked }) {
       restart.textContent = '放弃旧断点并重传';
       restart.onclick = () => upload(file, { ...options, resume: false });
       $('message').append(' ', restart);
+    } else if (task.canDiscard) {
+      const failed = task;
+      problem(error);
+      const discard = document.createElement('button');
+      discard.textContent = '放弃上传并释放预留空间';
+      discard.onclick = async () => {
+        discard.disabled = true;
+        try {
+          await failed.cancel();
+          if (discard.isConnected) message('已取消上传');
+        } catch {
+          discard.disabled = false;
+          discard.textContent = '释放失败，点击重试';
+        }
+      };
+      $('message').append(' ', discard);
     } else problem(error);
   } finally {
     task = undefined;

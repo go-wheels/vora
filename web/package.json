@@ -1,6 +1,6 @@
 {
   "name": "@vora/sdk",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "MIT",
   "type": "module",
   "description": "Browser SDK for Vora uploads, assets and authenticated HLS playback",

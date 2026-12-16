@@ -24,21 +24,27 @@ export interface UploadTask {
   readonly result: Promise<Asset>;
   /** Set after ingest, including when transcoding later fails. */
   readonly assetId: string | undefined;
+  /** A failed task still has an unfinished reservation that cancel() can release. */
+  readonly canDiscard: boolean;
   on(event: 'progress', fn: Listener): () => void;
   pause(): void;
   resume(): void;
+  /** Stop this task without canceling the remote upload or deleting its checkpoint. */
+  detach(): void;
+  /** Cancel the active upload or explicitly abandon this task's failed reservation. */
   cancel(): Promise<void>;
 }
 
 class Task implements UploadTask {
   readonly result: Promise<Asset>;
   private readonly store: ReturnType<typeof checkpoint>;
+  private readonly key: string;
   private readonly listeners = new Set<Listener>();
   private readonly skip: boolean;
-  private readonly cancelError = new VoraError('canceled', 'Upload canceled.');
+  private stopped?: VoraError;
+  private remaining?: Reservation;
   private cleanupError?: unknown;
   private controller = new AbortController();
-  private canceled = false;
   private finished = false;
   private paused?: Promise<void>;
   private wake?: () => void;
@@ -54,23 +60,14 @@ class Task implements UploadTask {
     private file: File, private upload: UploadOptions,
   ) {
     this.skip = !!upload.skipProof;
-    const key = JSON.stringify([api.baseURL, options.resumeScope ?? '', file.name, file.size, file.lastModified, this.skip]);
-    this.store = checkpoint(key);
-    this.result = exclusive(key, async () => {
+    this.key = JSON.stringify([api.baseURL, options.resumeScope ?? '', file.name, file.size, file.lastModified, this.skip]);
+    this.store = checkpoint(this.key);
+    this.result = exclusive(this.key, async () => {
       try {
         return await this.run();
-      } finally {
-        const reservation = this.session ?? this.pending;
-        if (this.requestId && !reservation) {
-          // An abort or header failure before dispatch cannot have reserved space.
-          await this.store.remove();
-        } else if (this.canceled && reservation && !this.session?.assetId) {
-          try {
-            await this.discard(reservation);
-          } catch (err) {
-            this.cleanupError = err;
-          }
-        }
+      } catch (error) {
+        await this.handleFailure(error);
+        throw error;
       }
     }).finally(() => {
       this.finished = true;
@@ -88,6 +85,10 @@ class Task implements UploadTask {
     return this.session?.assetId;
   }
 
+  get canDiscard() {
+    return this.finished && !!this.remaining;
+  }
+
   private report(phase: UploadProgress['phase'], loaded: number) {
     this.loaded = loaded;
     for (const fn of this.listeners) {
@@ -96,7 +97,7 @@ class Task implements UploadTask {
   }
 
   pause() {
-    if (this.finished || this.canceled || this.paused) return;
+    if (this.finished || this.stopped || this.paused) return;
     this.paused = new Promise(resolve => { this.wake = resolve; });
     this.controller.abort();
     this.report('paused', this.loaded);
@@ -108,13 +109,49 @@ class Task implements UploadTask {
     this.paused = undefined;
   }
 
-  async cancel() {
-    if (this.finished) return;
-    this.canceled = true;
+  private stop(error: VoraError) {
+    if (this.finished || this.stopped) return;
+    this.stopped = error;
     this.controller.abort();
     this.resume();
-    await this.result.catch(() => {});
-    if (this.cleanupError) throw this.cleanupError;
+  }
+
+  detach() {
+    this.stop(new VoraError('detached', 'Upload detached.'));
+  }
+
+  async cancel() {
+    if (!this.finished) {
+      this.stop(new VoraError('canceled', 'Upload canceled.'));
+      await this.result.catch(() => {});
+      if (this.cleanupError) throw this.cleanupError;
+    }
+    // A failure may have preceded cancel() by a single microtask. Reacquire
+    // the lock and only release the reservation captured by this task.
+    const target = this.remaining;
+    if (target) await exclusive(this.key, () => this.discard(target));
+  }
+
+  private async handleFailure(error: unknown) {
+    const session = this.session;
+    const target = session ?? this.pending;
+    if (!target) {
+      // A definitive refusal or an abort before dispatch reserves nothing.
+      if (this.requestId) await this.store.remove();
+      return;
+    }
+    if (session?.assetId || session?.state === 'canceled' ||
+        (session?.state === 'failed' && !session.retryable)) return;
+    if (this.stopped?.code === 'detached' || (error instanceof VoraError && error.code === 'file_mismatch')) return;
+
+    this.remaining = target;
+    if (this.stopped?.code === 'canceled') {
+      try {
+        await this.discard(target);
+      } catch (err) {
+        this.cleanupError = err;
+      }
+    }
   }
 
   private async discard(target: Reservation) {
@@ -130,6 +167,7 @@ class Task implements UploadTask {
       if (!('id' in target && err instanceof VoraError && (err.status === 404 || err.status === 410 ||
           (err.status === 409 && err.code === 'invalid_state')))) throw err;
     }
+    this.remaining = undefined;
     this.pending = undefined;
     await this.store.remove('id' in target ? target.id : undefined);
   }
@@ -139,7 +177,7 @@ class Task implements UploadTask {
     for (;;) {
       // resume() and a second pause() may run before this continuation.
       while (this.paused) await this.paused;
-      if (this.canceled) throw this.cancelError;
+      if (this.stopped) throw this.stopped;
       this.controller = new AbortController();
       const { signal } = this.controller;
       try {
@@ -147,7 +185,7 @@ class Task implements UploadTask {
         signal.throwIfAborted();
         return value;
       } catch (err) {
-        if (this.canceled) throw this.cancelError;
+        if (this.stopped) throw this.stopped;
         if (signal.aborted) continue;
         if (err instanceof VoraError) throw err;
         throw new VoraError('upload_error', 'Upload failed. Check browser storage and Worker support.');

@@ -200,6 +200,9 @@ test('failed transcode exposes the ingested asset for an explicit retry', async 
   await assert.rejects(task.result, { code: 'asset_failed' });
   assert.equal(task.assetId, 'asset');
   assert.equal(server.starts, 1);
+  assert.equal(task.canDiscard, false);
+  await task.cancel();
+  assert.equal(server.deleted, 0);
 });
 
 test('asset authorization failure preserves progress but a confirmed purge retires the checkpoint', async t => {
@@ -416,7 +419,11 @@ for (const skipProof of [false, true]) {
     assert.ok((await indexedDB.databases()).some(db => db.name === 'vora-upload'));
     const altered = Buffer.from(vector);
     altered[0]++;
-    await assert.rejects(api().upload(file(name, altered), { skipProof }).result, { code: 'file_mismatch' });
+    const wrong = api().upload(file(name, altered), { skipProof });
+    await assert.rejects(wrong.result, { code: 'file_mismatch' });
+    assert.equal(wrong.canDiscard, false);
+    await wrong.cancel();
+    assert.equal(server.deleted, 0);
     server.reject = undefined;
     server.remote.delete(2);
     server.remote.set(4, { number: 4, etag: 'untracked', size: 5 });
@@ -738,6 +745,97 @@ test('cancel while paused deletes the session and rejects result only once', asy
   await Promise.all([task.cancel(), assert.rejects(task.result, { code: 'canceled' })]);
   assert.equal(server.deleted, 1);
   assert.deepEqual(server.uploads, []);
+});
+
+test('detach releases the lock on a paused task and preserves confirmed parts', async t => {
+  const server = backend(t);
+  const input = file('detach-paused');
+  const start = () => api({ concurrency: 1 }).upload(input, { skipProof: true });
+  const first = start();
+  const paused = Promise.withResolvers();
+  first.on('progress', p => {
+    if (p.phase === 'uploading' && p.loaded === 5) {
+      first.pause();
+      paused.resolve();
+    }
+  });
+  await paused.promise;
+  first.detach();
+  await assert.rejects(first.result, { code: 'detached' });
+  assert.equal(first.canDiscard, false);
+  assert.equal((await start().result).state, 'ready');
+  assert.equal(server.starts, 1);
+  assert.equal(server.deleted, 0);
+  assert.deepEqual(server.uploads, [1, 2, 3, 4, 5]);
+});
+
+test('detach during creation preserves a lost acknowledgement for the next task', async t => {
+  const server = backend(t);
+  const start = () => api().upload(file('detach-unknown'), { skipProof: true });
+  const first = start();
+  server.onStart = () => {
+    first.detach();
+    server.onStart = undefined;
+    throw new TypeError('lost response');
+  };
+  await assert.rejects(first.result, { code: 'detached' });
+  assert.equal((await start().result).state, 'ready');
+  assert.equal(server.requests.length, 2);
+  assert.equal(server.starts, 1);
+  assert.equal(server.deleted, 0);
+});
+
+test('cancel after a Worker error releases the reservation even without IndexedDB', async t => {
+  const server = backend(t);
+  t.mock.method(IDBObjectStore.prototype, 'put', () => { throw new DOMException('Storage full', 'QuotaExceededError'); });
+  t.mock.method(Worker.prototype, 'postMessage', () => { throw new Error('read failed'); });
+  const task = api().upload(file('failed-hash'));
+  await assert.rejects(task.result, { code: 'hash_failed' });
+  assert.equal(task.canDiscard, true);
+  assert.equal(server.deleted, 0);
+  await task.cancel();
+  assert.equal(task.canDiscard, false);
+  await task.cancel();
+  assert.deepEqual(server.deletions, ['/media/uploads/failed-hash']);
+});
+
+test('cancel after lost acknowledgement retries cleanup by the captured request ID', async t => {
+  const server = backend(t);
+  server.onStart = () => new Response('{');
+  const task = api().upload(file('discard-request'));
+  await assert.rejects(task.result, { code: 'invalid_response' });
+  assert.equal(task.canDiscard, true);
+  server.onCancel = () => Response.json({ code: 'forbidden' }, { status: 403 });
+  await assert.rejects(task.cancel(), { code: 'forbidden' });
+  assert.equal(task.canDiscard, true);
+  server.onCancel = undefined;
+  await task.cancel();
+  assert.equal(task.canDiscard, false);
+  const path = '/media/upload-requests/' + server.requests[0].requestId;
+  assert.deepEqual(server.deletions, [path, path]);
+  assert.equal(server.starts, 1);
+});
+
+test('discard after a transfer failure cannot interrupt a retry or remove a replacement', async t => {
+  const server = backend(t);
+  const input = file('failed-part');
+  const start = (resume = true) => api({ concurrency: 1 }).upload(input, { skipProof: true, resume });
+  server.reject = () => new Response(null, { status: 400 });
+  const first = start();
+  await assert.rejects(first.result, { code: 'oss_error' });
+  assert.equal(first.canDiscard, true);
+  const retry = start();
+  await assert.rejects(first.cancel(), { code: 'upload_busy' });
+  await assert.rejects(retry.result, { code: 'oss_error' });
+  assert.equal(server.deleted, 0);
+  server.onStart = () => Response.json({ id: 'new-session', state: 'uploading', size: input.size, partSize: 5 });
+  const replacement = start(false);
+  await assert.rejects(replacement.result, { code: 'oss_error' });
+  await first.cancel();
+  const { checkpoint } = await import('../dist/checkpoint.js');
+  const key = JSON.stringify([baseURL, '', input.name, input.size, input.lastModified, true]);
+  assert.equal((await checkpoint(key).get()).id, 'new-session');
+  assert.deepEqual(server.deletions, ['/media/uploads/failed-part', '/media/uploads/failed-part']);
 });
 
 test('missing ETag does not leak signed URLs', async t => {

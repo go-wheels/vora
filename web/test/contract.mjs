@@ -33,6 +33,19 @@ await assert.rejects(first.assets.trash(a.id), e => e.code === 'in_use' && e.ref
 await first.assets.unbind(a.id, ref);
 await first.assets.trash(a.id);
 await first.assets.purge(a.id);
+
+// A browser failure after session creation must not strand the entire quota.
+const broken = createVora({
+  baseURL, headers: { Authorization: 'Bearer one' }, resumeScope: 'one',
+  workerURL: new URL('./missing-worker.mjs', import.meta.url),
+});
+const failed = broken.upload(file);
+await assert.rejects(failed.result, { code: 'hash_failed' });
+assert.equal(failed.canDiscard, true);
+assert.equal((await first.assets.usage()).reservedBytes, file.size);
+await failed.cancel();
+assert.equal((await first.assets.usage()).reservedBytes, 0);
+
 assert.deepEqual((await second.assets.get(b.id)).metadata, {});
 assert.equal((await second.assets.get(b.id)).name, file.name);
 assert.match((await second.assets.play(b.id)).url, /\/master\.m3u8$/);

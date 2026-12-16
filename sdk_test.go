@@ -71,11 +71,12 @@ func TestSDKContract(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("SDK contract: %v\n%s", err, out)
 	}
-	var sessions, proofs, transcodes int
+	var sessions, canceled, proofs, transcodes int
 	must(t, m.cfg.DB.QueryRow(ctx, `SELECT (SELECT count(*) FROM vora_uploads),
- count(*) FILTER (WHERE kind='prove'), count(*) FILTER (WHERE kind='transcode') FROM vora_jobs`).Scan(&sessions, &proofs, &transcodes))
-	if !lost.Load() || sessions != 2 || proofs != 1 || transcodes != 1 || store.puts.Load() != 4 {
-		t.Fatalf("sessions %d proofs %d transcodes %d PUTs %d", sessions, proofs, transcodes, store.puts.Load())
+ (SELECT count(*) FROM vora_uploads WHERE state='canceled'),
+ count(*) FILTER (WHERE kind='prove'), count(*) FILTER (WHERE kind='transcode') FROM vora_jobs`).Scan(&sessions, &canceled, &proofs, &transcodes))
+	if !lost.Load() || sessions != 3 || canceled != 1 || proofs != 1 || transcodes != 1 || store.puts.Load() != 4 {
+		t.Fatalf("sessions %d canceled %d proofs %d transcodes %d PUTs %d", sessions, canceled, proofs, transcodes, store.puts.Load())
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
