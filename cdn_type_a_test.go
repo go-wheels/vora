@@ -15,28 +15,28 @@ func TestCDNTypeAConfiguration(t *testing.T) {
 	c := testCDN
 	c.KeyID = "publicKeyID"
 	for _, tc := range []struct {
-		key string
-		ttl time.Duration
-		ok  bool
+		key  string
+		ttl  time.Duration
+		want string
 	}{
-		{"", 0, true},
-		{"Aa1234", time.Second, true},
-		{strings.Repeat("Z", 128), 30 * time.Minute, true},
-		{"", time.Minute, false},
-		{"Aa1234", 0, false},
-		{"Aa1234", -time.Second, false},
-		{"Aa1234", 1500 * time.Millisecond, false},
-		{"Aa123", time.Minute, false},
-		{strings.Repeat("Z", 129), time.Minute, false},
-		{"bad_key", time.Minute, false},
-		{"bad-key", time.Minute, false},
-		{c.KeyID, time.Minute, false},
-		{c.Secret, time.Minute, false},
+		{"", 0, ""},
+		{"Aa1234", time.Second, ""},
+		{strings.Repeat("Z", 128), 30 * time.Minute, ""},
+		{"", time.Minute, "CDN.TypeAKey"},
+		{"Aa1234", 0, "CDN.TypeATTL"},
+		{"Aa1234", -time.Second, "CDN.TypeATTL"},
+		{"Aa1234", 1500 * time.Millisecond, "CDN.TypeATTL"},
+		{"Aa123", time.Minute, "CDN.TypeAKey"},
+		{strings.Repeat("Z", 129), time.Minute, "CDN.TypeAKey"},
+		{"bad_key", time.Minute, "CDN.TypeAKey"},
+		{"bad-key", time.Minute, "CDN.TypeAKey"},
+		{c.KeyID, time.Minute, "CDN.TypeAKey"},
+		{c.Secret, time.Minute, "CDN.TypeAKey"},
 	} {
 		c.TypeAKey, c.TypeATTL = tc.key, tc.ttl
 		err := c.validate()
-		if (err == nil) != tc.ok {
-			t.Errorf("unexpected validation for key length %d and TTL %s", len(tc.key), tc.ttl)
+		if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("unexpected validation for key length %d and TTL %s, wanted field %q", len(tc.key), tc.ttl, tc.want)
 		}
 		if err != nil && tc.key != "" && strings.Contains(err.Error(), tc.key) {
 			t.Fatal("validation disclosed key")

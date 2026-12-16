@@ -58,18 +58,28 @@ func TestCDNRejectsInvalidInputs(t *testing.T) {
 	for _, host := range []string{"", "https://cdn.example.com", "cdn.example.com/path", "host:80", "-a.test", strings.Repeat("a", 64) + ".com"} {
 		c := testCDN
 		c.Host = host
-		if c.validate() == nil {
-			t.Errorf("accepted invalid CDN host %q", host)
+		if err := c.validate(); err == nil || !strings.Contains(err.Error(), "CDN.Host") || host != "" && strings.Contains(err.Error(), host) {
+			t.Error("expected a redacted CDN.Host error")
 		}
 	}
-	for _, c := range []CDNConfig{
-		{Host: testCDN.Host, KeyID: "../", Secret: testCDN.Secret},
-		{Host: testCDN.Host, KeyID: testCDN.Secret, Secret: testCDN.Secret},
-		{Host: testCDN.Host, KeyID: testCDN.KeyID, Secret: "short"},
-		{Host: testCDN.Host, KeyID: testCDN.KeyID, Secret: testCDN.Secret + "'"},
+	for _, tc := range []struct {
+		id, secret, want string
+	}{
+		{"", testCDN.Secret, "CDN.KeyID"},
+		{"../", testCDN.Secret, "CDN.KeyID"},
+		{strings.Repeat("a", 33), testCDN.Secret, "CDN.KeyID"},
+		{testCDN.Secret, testCDN.Secret, "CDN.Secret must differ"},
+		{"k1", "", "CDN.Secret is required"},
+		{"k1", "short", "CDN.Secret must be"},
+		{"k1", testCDN.Secret + "'", "CDN.Secret must be"},
+		{"k1", strings.Repeat("x", 129), "CDN.Secret must be"},
 	} {
-		if c.validate() == nil {
-			t.Error("accepted invalid key ID or secret")
+		c := CDNConfig{Host: testCDN.Host, KeyID: tc.id, Secret: tc.secret}
+		err := c.validate()
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("expected error containing %q", tc.want)
+		} else if tc.secret != "" && strings.Contains(err.Error(), tc.secret) || tc.id != "" && strings.Contains(err.Error(), tc.id) {
+			t.Error("validation disclosed a configured value")
 		}
 	}
 	for _, state := range []string{"offline", "trashed", "processing", "failed"} {

@@ -38,18 +38,30 @@ var secretPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{32,128}$`)
 var typeAKeyPattern = regexp.MustCompile(`^[a-zA-Z0-9]{6,128}$`)
 
 func (c CDNConfig) validate() error {
-	if len(c.Host) > 253 || !hostPattern.MatchString(c.Host) || !keyPattern.MatchString(c.KeyID) || !secretPattern.MatchString(c.Secret) {
-		return errors.New("vora: invalid CDN hostname, key ID or secret (32-128 URL-safe characters)")
-	}
-	if c.KeyID == c.Secret {
-		return errors.New("vora: CDN secret must differ from the public key ID")
+	// Report the field, never its value. Even public fields may contain a
+	// credential by mistake.
+	switch {
+	case len(c.Host) > 253 || !hostPattern.MatchString(c.Host):
+		return errors.New("vora: CDN.Host must be a lowercase hostname without a scheme, port or path")
+	case !keyPattern.MatchString(c.KeyID):
+		return errors.New("vora: CDN.KeyID must be 1-32 characters from [A-Za-z0-9_-]")
+	case c.Secret == "":
+		return errors.New("vora: CDN.Secret is required for HMAC signing")
+	case !secretPattern.MatchString(c.Secret):
+		return errors.New("vora: CDN.Secret must be 32-128 characters from [A-Za-z0-9_-]")
+	case c.KeyID == c.Secret:
+		return errors.New("vora: CDN.Secret must differ from the public CDN.KeyID")
 	}
 	if c.TypeAKey != "" || c.TypeATTL != 0 {
-		if !typeAKeyPattern.MatchString(c.TypeAKey) || c.TypeAKey == c.Secret || c.TypeAKey == c.KeyID {
-			return errors.New("vora: CDN Type A requires an independent key of 6-128 letters or digits")
-		}
-		if c.TypeATTL <= 0 || c.TypeATTL%time.Second != 0 {
-			return errors.New("vora: CDN Type A TTL must be a positive whole number of seconds")
+		switch {
+		case c.TypeAKey == "":
+			return errors.New("vora: CDN.TypeAKey is required when CDN.TypeATTL is set")
+		case !typeAKeyPattern.MatchString(c.TypeAKey):
+			return errors.New("vora: CDN.TypeAKey must be 6-128 ASCII letters or digits")
+		case c.TypeAKey == c.Secret || c.TypeAKey == c.KeyID:
+			return errors.New("vora: CDN.TypeAKey must differ from CDN.Secret and CDN.KeyID")
+		case c.TypeATTL <= 0 || c.TypeATTL%time.Second != 0:
+			return errors.New("vora: CDN.TypeATTL must be a positive whole number of seconds")
 		}
 	}
 	return nil
