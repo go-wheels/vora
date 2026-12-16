@@ -12,6 +12,7 @@ npm --prefix web test
 npm --prefix web audit --audit-level=high
 go mod verify
 go vet ./...
+go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 $env:VORA_TEST_DSN = 'postgres://user:password@127.0.0.1:5432/vora_test?sslmode=disable'
 $env:VORA_TEST_SDK = '1'
 go test -count=1 -v ./...
@@ -30,6 +31,8 @@ go test -run '^$' -bench '^BenchmarkSegmentRelay$' -benchmem -benchtime=30x -cou
 [凭据轮换测试](../internal/aliyun/rotation_test.go)使用本机凭据端点和真实阿里云 SDK。首个会话进入刷新窗口后，8 个分片签名和 8 次 FC 轮询并发执行，检查只刷新一次且所有请求都使用新会话。凭据缺失时禁止签发 URL 和发送 FC 请求。运行 `-race` 需要支持竞态检测的 Go 工具链和 C 编译器。
 
 [持续集成](../.github/workflows/check.yml)在拉取请求、main 分支和 `v*` 标签推送时执行依赖核查、sqlc 一致性、SDK、真实 PostgreSQL、FFmpeg 与 Go 竞态测试。手动运行和标签推送还会检查 5 GiB 字节流、一分钟媒体样本和 FC 镜像。流程使用隔离数据库，无需阿里云凭据，不发布包或镜像。
+
+CI 每次检查 Go 1.26 系列的最新补丁，避免沿用运行器缓存的旧版本。若 `govulncheck` 报告标准库漏洞，先用 `go version` 核对实际工具链，更新到包含修复的补丁版本后再扫描。
 
 ### 修改数据库查询
 
