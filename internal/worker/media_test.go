@@ -83,6 +83,64 @@ func fixture(t *testing.T, ctx context.Context, size string, fps int, audio, rot
 	return memory(data)
 }
 
+// Probe each TS independently. A continuous decode can hide missing audio
+// after a seek or a timestamp gap at the first frame.
+func segmentStart(t *testing.T, ctx context.Context, data []byte, fps int, audio, first bool) [2]int64 {
+	t.Helper()
+	cmd := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-f", "mpegts", "-show_entries",
+		"stream=codec_name,r_frame_rate,start_pts:packet=stream_index,dts,pts,flags", "-of", "json", "-i", "pipe:0")
+	cmd.Stdin = bytes.NewReader(data)
+	out, err := cmd.Output()
+	var info struct {
+		Streams []struct {
+			Codec string `json:"codec_name"`
+			FPS   string `json:"r_frame_rate"`
+			Start *int64 `json:"start_pts"`
+		}
+		Packets []struct {
+			Index    int `json:"stream_index"`
+			DTS, PTS *int64
+			Flags    string
+		}
+	}
+	want := 1
+	if audio {
+		want++
+	}
+	if err != nil || json.Unmarshal(out, &info) != nil || len(info.Streams) != want {
+		t.Fatalf("cannot probe expected streams: %v", err)
+	}
+	v := info.Streams[0]
+	if v.Codec != "h264" || v.FPS != fmt.Sprintf("%d/1", fps) || v.Start == nil {
+		t.Fatalf("unexpected video stream: %+v", v)
+	}
+	// hls.js uses the earliest DTS as time zero. TS itself can start at a
+	// nonzero offset, but no priming or reordered packet may precede the IDR.
+	for len(info.Packets) > 0 && info.Packets[0].Index != 0 {
+		info.Packets = info.Packets[1:]
+	}
+	if len(info.Packets) == 0 {
+		t.Fatal("missing video packets")
+	}
+	p := info.Packets[0]
+	if p.DTS == nil || p.PTS == nil || *p.DTS != *v.Start || *p.PTS != *v.Start || !strings.Contains(p.Flags, "K") {
+		t.Errorf("expected first video packet to be a keyframe with DTS = PTS = %d", *v.Start)
+	}
+	start := [2]int64{*v.Start}
+	if audio {
+		a := info.Streams[1]
+		if a.Codec != "aac" || a.Start == nil {
+			t.Fatalf("unexpected audio stream: %+v", a)
+		}
+		start[1] = *a.Start
+		// Later segment boundaries need not fall on a 1024-sample AAC frame.
+		if skew := math.Abs(float64(*a.Start-*v.Start)) / 90000; skew > 0.05 || first && skew != 0 {
+			t.Errorf("audio and video start %.6fs apart", skew)
+		}
+	}
+	return start
+}
+
 func TestFFmpeg(t *testing.T) {
 	if testing.Short() {
 		t.Skip("external encoder integration")
@@ -92,56 +150,54 @@ func TestFFmpeg(t *testing.T) {
 			t.Skip(tool + " unavailable")
 		}
 	}
-	t.Run("low frame rate audio stays on segment boundaries", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
-		defer cancel()
-		src := fixture(t, ctx, "1280x720", 1, true, false, "24")
-		task := protocol.Task{Kind: "transcode", MediaKind: protocol.KindVideo, Version: strings.Repeat("a", 32)}
-		segments := make(map[string][]byte)
-		put := func(_ context.Context, key, _ string, data []byte) error {
-			if strings.HasSuffix(key, ".ts") {
-				segments[key] = bytes.Clone(data)
+	for _, tc := range []struct {
+		videoDelay, audioDelay string
+		toneStart              float64
+	}{
+		{"0.25", "0", 0.25},
+		{"0", "0.25", 0.75},
+	} {
+		t.Run("offset_video_"+tc.videoDelay+"_audio_"+tc.audioDelay, func(t *testing.T) {
+			ctx, stop := context.WithTimeout(t.Context(), 30*time.Second)
+			defer stop()
+			// Put a tone half a second into the audio track. Its position
+			// relative to the first picture must survive normalization.
+			input, err := exec.CommandContext(ctx, "ffmpeg", "-v", "error", "-nostdin",
+				"-itsoffset", tc.videoDelay, "-f", "lavfi", "-i", "testsrc2=s=320x180:r=24:d=2",
+				"-itsoffset", tc.audioDelay, "-f", "lavfi", "-i", "sine=r=44100:d=1.5,adelay=500",
+				"-c:v", "libx264", "-c:a", "pcm_s16le", "-f", "matroska", "pipe:1").Output()
+			if err != nil {
+				t.Fatal(err)
 			}
-			return nil
-		}
-		if err := (handler{}).process(ctx, task, src, put, &protocol.Result{}); err != nil {
-			t.Fatal(err)
-		}
-		if len(segments) != 8 {
-			t.Fatalf("expected four segments in each of two variants, got %d", len(segments))
-		}
-		// Probe each TS independently. A continuous decode can hide misplaced
-		// audio packets that are audible only after a seek or rendition switch.
-		starts := make(map[string][2]float64)
-		for key, data := range segments {
-			cmd := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-f", "mpegts",
-				"-show_entries", "stream=codec_type,start_time", "-of", "json", "-i", "pipe:0")
-			cmd.Stdin = bytes.NewReader(data)
-			out, err := cmd.Output()
-			var info struct {
-				Streams []struct {
-					Kind  string   `json:"codec_type"`
-					Start *float64 `json:"start_time,string"`
+			var ts []byte
+			put := func(_ context.Context, key, _ string, data []byte) error {
+				if strings.HasSuffix(key, ".ts") {
+					ts = bytes.Clone(data)
+				}
+				return nil
+			}
+			task := protocol.Task{Kind: "transcode", MediaKind: protocol.KindVideo, Version: strings.Repeat("a", 32)}
+			if err := (handler{}).process(ctx, task, memory(input), put, &protocol.Result{}); err != nil {
+				t.Fatal(err)
+			}
+			segmentStart(t, ctx, ts, 24, true, true)
+			cmd := exec.CommandContext(ctx, "ffmpeg", "-v", "error", "-i", "pipe:0", "-vn", "-ac", "1", "-ar", "8000", "-f", "u8", "pipe:1")
+			cmd.Stdin = bytes.NewReader(ts)
+			pcm, err := cmd.Output()
+			if err != nil || math.Abs(float64(len(pcm))/8000-2) > 0.03 {
+				t.Fatalf("unexpected audio length %d: %v", len(pcm), err)
+			}
+			for i, sample := range pcm {
+				if sample < 124 || sample > 132 {
+					if onset := float64(i) / 8000; math.Abs(onset-tc.toneStart) > 0.01 {
+						t.Errorf("tone starts at %.3fs, want %.3fs", onset, tc.toneStart)
+					}
+					return
 				}
 			}
-			if err != nil || json.Unmarshal(out, &info) != nil || len(info.Streams) != 2 {
-				t.Fatalf("cannot probe %s: %v", key, err)
-			}
-			video, audio := info.Streams[0], info.Streams[1]
-			if video.Kind != "video" || audio.Kind != "audio" || video.Start == nil || audio.Start == nil {
-				t.Fatalf("missing video or audio timestamps in %s", key)
-			}
-			if skew := math.Abs(*video.Start - *audio.Start); skew > 0.05 {
-				t.Errorf("%s: audio and video start %.3fs apart", key, skew)
-			}
-			name := filepath.Base(key)
-			pair := [2]float64{*video.Start, *audio.Start}
-			if previous, ok := starts[name]; ok && previous != pair {
-				t.Errorf("%s: variant start times differ: %v and %v", name, previous, pair)
-			}
-			starts[name] = pair
-		}
-	})
+			t.Fatal("missing tone")
+		})
+	}
 	for _, tc := range []struct {
 		seconds int
 		format  string
@@ -231,11 +287,13 @@ func TestFFmpeg(t *testing.T) {
 		audio, rotate            bool
 		variants, segments       int
 	}{
+		{"1280x720", "24", "1280x720", 1, true, false, 2, 4},
 		{"1280x720", "7.25", "1280x720", 12, true, false, 2, 2},
+		{"1280x720", "7.25", "1280x720", 24, true, false, 2, 2},
 		{"1920x1080", "1", "1920x1080", 60, false, false, 3, 1},
 		{"640x360", "1", "360x640", 12, false, true, 1, 1},
 	} {
-		t.Run(tc.input, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s_%dfps", tc.input, tc.fps), func(t *testing.T) {
 			ctx, stop := context.WithTimeout(t.Context(), 90*time.Second)
 			defer stop()
 			src := fixture(t, ctx, tc.input, tc.fps, tc.audio, tc.rotate, tc.duration)
@@ -282,6 +340,7 @@ func TestFFmpeg(t *testing.T) {
 			if total == 0 || total != result.OutputBytes {
 				t.Fatalf("byte accounting got %d, want %d", result.OutputBytes, total)
 			}
+			starts := make([][2]int64, tc.segments)
 			for i := 0; i < tc.variants; i++ {
 				dir := fmt.Sprintf("%sv%d/", prefix, i)
 				playlist := string(files[dir+"index.m3u8"])
@@ -290,13 +349,11 @@ func TestFFmpeg(t *testing.T) {
 				}
 				for j := 0; j < tc.segments; j++ {
 					name := fmt.Sprintf("%06d.ts", j)
-					cmd := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-show_entries", "stream=codec_name,r_frame_rate", "-of", "csv=p=0", "-i", "pipe:0")
-					cmd.Stdin = bytes.NewReader(files[dir+name])
-					data, err := cmd.CombinedOutput()
-					video := fmt.Sprintf("h264,%d/1", min(tc.fps, 30))
-					if err != nil || !bytes.Contains(data, []byte(video)) || bytes.Contains(data, []byte("aac")) != tc.audio {
-						t.Fatalf("%s%s: %s %v", dir, name, data, err)
+					start := segmentStart(t, ctx, files[dir+name], min(tc.fps, 30), tc.audio, j == 0)
+					if i > 0 && starts[j] != start {
+						t.Errorf("%s%s: variant start times differ: %v and %v", dir, name, starts[j], start)
 					}
+					starts[j] = start
 				}
 			}
 		})

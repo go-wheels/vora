@@ -81,6 +81,7 @@ type mediaInfo struct {
 	width, height, fps     int
 	duration               float64
 	audioDuration          float64 // Selected audio track when video drives the presentation.
+	videoOffset            float64 // First video frame relative to the input timeline, in seconds.
 	sampleRate, channels   int
 	videoIndex, audioIndex int // Selected FFprobe streams, excluding attached pictures.
 	format                 string
@@ -208,7 +209,7 @@ func probe(ctx context.Context, url string, needDuration bool) (mediaInfo, error
 	ctx, stop := context.WithTimeout(ctx, 90*time.Second)
 	defer stop()
 	args := append(inputArgs(url), "-of", "json", "-show_entries",
-		"format=format_name,duration:stream=index,codec_type,width,height,avg_frame_rate,sample_aspect_ratio,duration,sample_rate,channels:stream_disposition=attached_pic:stream_side_data=rotation")
+		"format=format_name,start_time,duration:stream=index,codec_type,width,height,avg_frame_rate,sample_aspect_ratio,start_time,duration,sample_rate,channels:stream_disposition=attached_pic:stream_side_data=rotation")
 	data, err := runTool(ctx, "ffprobe", args)
 	if err != nil {
 		return mediaInfo{}, err
@@ -295,7 +296,8 @@ func trackSeconds(stream, container string) (float64, error) {
 func parseProbe(data []byte) (mediaInfo, error) {
 	var details struct {
 		Format struct {
-			Name     string `json:"format_name"`
+			Name     string   `json:"format_name"`
+			Start    *float64 `json:"start_time,string"`
 			Duration string
 		}
 		Streams []struct {
@@ -304,8 +306,9 @@ func parseProbe(data []byte) (mediaInfo, error) {
 			Width, Height int
 			SampleRate    string `json:"sample_rate"`
 			Channels      int
-			FPS           string `json:"avg_frame_rate"`
-			SAR           string `json:"sample_aspect_ratio"`
+			FPS           string   `json:"avg_frame_rate"`
+			SAR           string   `json:"sample_aspect_ratio"`
+			Start         *float64 `json:"start_time,string"`
 			Duration      string
 			Disposition   struct {
 				Cover int `json:"attached_pic"`
@@ -345,6 +348,11 @@ func parseProbe(data []byte) (mediaInfo, error) {
 		}
 		m.fps = min(30, max(1, int(math.Round(ratio(s.FPS, "/", 30)))))
 		videoDuration = s.Duration
+		// FFmpeg subtracts the container start before filtering. Missing
+		// timestamps must not turn an absolute TS clock into an offset.
+		if s.Start != nil && details.Format.Start != nil {
+			m.videoOffset = *s.Start - *details.Format.Start
+		}
 		m.videoIndex = s.Index
 	}
 	// In Matroska/WebM the container duration is often the longer track.
@@ -411,26 +419,32 @@ func encodeArgs(url string, m mediaInfo, variants []variant) []string {
 		if m.hasAudio() {
 			args = append(args, "-map", "0:a:0", "-c:a", "aac", "-profile:a", "aac_low", "-ac", "2", "-ar", "48000", "-b:a", "128k")
 			if video {
-				// HLS reports the video timeline even when the TS carries a
-				// longer audio tail. Fit the track to that timeline before muxing.
-				end := strconv.FormatFloat(m.duration, 'f', 6, 64)
-				args = append(args, "-af", "apad=whole_dur="+end+",atrim=end="+end)
+				// Align to the first picture, trimming early audio or filling
+				// a late start with silence. Bound padding and trim excess
+				// audio explicitly: the HLS muxer can queue it past video EOF.
+				first := math.Round(m.videoOffset * float64(m.sampleRate))
+				filter := fmt.Sprintf("aresample=48000:first_pts=%.0f,asetpts=PTS-STARTPTS,"+
+					"apad=whole_dur=%.6f,atrim=end=%.6f", first, m.duration, m.duration)
+				// TS cannot signal AAC priming. Drop only the encoder's
+				// leading packet so playback starts at the first video frame.
+				args = append(args, "-af", filter, "-shortest", "-bsf:a", "noise=drop=not(n)")
 			}
 		}
 		args = append(args, "-map_metadata", "-1", "-map_chapters", "-1")
 		if video {
 			// Discard excess frames before paying for per-variant scaling.
 			args = append(args,
-				"-vf", fmt.Sprintf("fps=%d,scale=%d:%d,setsar=1", m.fps, v.width, v.height),
+				"-vf", fmt.Sprintf("setpts=PTS-STARTPTS,fps=%d,scale=%d:%d,setsar=1", m.fps, v.width, v.height),
 				"-c:v", "libx264", "-pix_fmt", "yuv420p", "-profile:v", "high", "-level:v", "4.0",
 				"-preset", "veryfast", "-threads:v", "2", "-b:v", fmt.Sprintf("%dk", v.kbps),
 				"-maxrate", fmt.Sprintf("%dk", v.kbps), "-bufsize", fmt.Sprintf("%dk", 2*v.kbps),
-				"-g", strconv.Itoa(segmentSeconds*m.fps), "-flags", "+cgop", "-sc_threshold", "0")
+				// hls.js anchors playback to the earliest DTS. Reordered
+				// frames would leave a gap before the first visible frame.
+				"-bf", "0", "-g", strconv.Itoa(segmentSeconds*m.fps), "-flags", "+cgop", "-sc_threshold", "0")
 			if m.fps < 20 {
-				// Two frames of reordering exceed 100 ms here. At 1 fps
-				// encoder lookahead can also outlast the muxer's default
+				// At 1 fps encoder lookahead can outlast the muxer's default
 				// 10 s queue and flush audio into the previous segment.
-				args = append(args, "-bf", "0", "-max_interleave_delta", "30000000")
+				args = append(args, "-max_interleave_delta", "30000000")
 			}
 		}
 		args = append(args,
