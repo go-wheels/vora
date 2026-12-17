@@ -44,7 +44,7 @@ type Config struct {
 	Authorizer Authorizer
 	// BasePath is the HTTP mount path. Defaults to /media. Use / for a stripped prefix.
 	BasePath string
-	// Profile identifies the deployed transcoding recipe. Defaults to hls-v4.
+	// Profile identifies the deployed transcoding recipe. Defaults to hls-v5.
 	Profile string
 	Logger  *slog.Logger
 

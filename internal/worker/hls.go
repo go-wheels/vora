@@ -69,11 +69,11 @@ func (s *hlsSink) receive(ctx context.Context, index int, file string, data []by
 
 // Match the complete playlist to acknowledged uploads in both directions:
 // a missing upload or an omitted tail segment must both prevent publication.
-func (v variantOutput) validate(limit durationLimit) (durations []int64, peak int, err error) {
+func (v variantOutput) validate(limit durationLimit) (durations []int64, err error) {
 	text := strings.TrimSpace(string(v.playlist))
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	if !strings.HasPrefix(text, "#EXTM3U\n") || !strings.HasSuffix(text, "\n#EXT-X-ENDLIST") {
-		return nil, 0, rejected("invalid_playlist")
+		return nil, rejected("invalid_playlist")
 	}
 	var duration, total float64
 	durations = make([]int64, 0, len(v.segmentBytes))
@@ -81,37 +81,64 @@ func (v variantOutput) validate(limit durationLimit) (durations []int64, peak in
 		line = strings.TrimSpace(line)
 		switch {
 		case strings.Contains(line, "URI="):
-			return nil, 0, rejected("external_reference")
+			return nil, rejected("external_reference")
 		case strings.HasPrefix(line, "#EXTINF:"):
 			if duration != 0 {
-				return nil, 0, rejected("invalid_playlist")
+				return nil, rejected("invalid_playlist")
 			}
 			seconds, _, _ := strings.Cut(line[8:], ",")
 			duration, err = strconv.ParseFloat(seconds, 64)
 			if err != nil || !(duration >= 0.001 && duration <= 2*segmentSeconds) {
-				return nil, 0, rejected("invalid_playlist")
+				return nil, rejected("invalid_playlist")
 			}
 		case strings.HasPrefix(line, "#") || line == "":
 			continue
 		default:
 			i := len(durations)
-			size := v.segmentBytes[i]
-			if size == 0 || line != fmt.Sprintf(segmentPattern, i) || duration == 0 {
-				return nil, 0, rejected("invalid_playlist")
+			if v.segmentBytes[i] == 0 || line != fmt.Sprintf(segmentPattern, i) || duration == 0 {
+				return nil, rejected("invalid_playlist")
 			}
-			peak = max(peak, int(math.Ceil(float64(size)*8/duration)))
 			total += duration
 			durations = append(durations, int64(math.Round(duration*1e6)))
 			duration = 0
 		}
 	}
 	if len(durations) == 0 || len(durations) != len(v.segmentBytes) || duration != 0 {
-		return nil, 0, rejected("invalid_playlist")
+		return nil, rejected("invalid_playlist")
 	}
 	if limit.exceeded(total) {
-		return nil, 0, rejected("duration_limit")
+		return nil, rejected("duration_limit")
 	}
-	return durations, peak, nil
+	return durations, nil
+}
+
+// RFC 8216 §4.1 measures peaks over 0.5–1.5 target durations. FFmpeg
+// emits full segments (within one AAC frame) except for the tail. Only
+// a short tail needs a pair, as averaging two eligible segments cannot
+// exceed the larger individual rate.
+func (v variantOutput) bandwidth(durations []int64) (peak, average int64) {
+	const halfTarget = segmentSeconds * 1e6 / 2
+	rate := func(size, micros int64) int64 {
+		return int64(math.Ceil(float64(size) * 8e6 / float64(micros)))
+	}
+	var totalBytes, totalMicros int64
+	for i, micros := range durations {
+		size := int64(v.segmentBytes[i])
+		totalBytes += size
+		totalMicros += micros
+		if micros < halfTarget && i > 0 {
+			micros += durations[i-1]
+			size += int64(v.segmentBytes[i-1])
+		}
+		if micros >= halfTarget && micros <= 3*halfTarget {
+			peak = max(peak, rate(size, micros))
+		}
+	}
+	average = rate(totalBytes, totalMicros)
+	if peak == 0 {
+		peak = average // A short clip can end before the first half-target.
+	}
+	return peak, average
 }
 
 func (h handler) transcode(ctx context.Context, src source, version string, m mediaInfo, put upload) (int64, error) {
@@ -158,7 +185,7 @@ func (s *hlsSink) master(variants []variant, audio bool) ([]byte, error) {
 	master.WriteString("#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-INDEPENDENT-SEGMENTS\n")
 	var timeline []int64
 	for i, v := range variants {
-		durations, peak, err := s.outputs[i].validate(s.maxSeconds)
+		durations, err := s.outputs[i].validate(s.maxSeconds)
 		if err != nil {
 			return nil, err
 		}
@@ -169,7 +196,8 @@ func (s *hlsSink) master(variants []variant, audio bool) ([]byte, error) {
 		}
 		timeline = durations
 		name := variantDir(i) + protocol.VariantPlaylist
-		fmt.Fprintf(&master, "#EXT-X-STREAM-INF:BANDWIDTH=%d", peak)
+		peak, average := s.outputs[i].bandwidth(durations)
+		fmt.Fprintf(&master, "#EXT-X-STREAM-INF:BANDWIDTH=%d,AVERAGE-BANDWIDTH=%d", peak, average)
 		var codecs []string
 		if v.width > 0 {
 			fmt.Fprintf(&master, ",RESOLUTION=%dx%d", v.width, v.height)

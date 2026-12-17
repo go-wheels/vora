@@ -54,23 +54,23 @@ func TestHLSIndependentPUTOrder(t *testing.T) {
 	if err := s.receive(t.Context(), 0, "000001.ts", ts); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.outputs[0].validate(0); err == nil {
+	if _, err := s.outputs[0].validate(0); err == nil {
 		t.Fatal("published without the first segment")
 	}
 	if err := s.receive(t.Context(), 0, "000000.ts", ts); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.outputs[0].validate(0); err != nil {
+	if _, err := s.outputs[0].validate(0); err != nil {
 		t.Fatalf("valid playlist sent before segments: %v", err)
 	}
 	if err := s.receive(t.Context(), 0, "000002.ts", ts); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.outputs[0].validate(0); err == nil {
+	if _, err := s.outputs[0].validate(0); err == nil {
 		t.Fatal("unlisted segment accepted")
 	}
 	delete(s.outputs[0].segmentBytes, 1)
-	if _, _, err := s.outputs[0].validate(0); err == nil {
+	if _, err := s.outputs[0].validate(0); err == nil {
 		t.Fatal("equal count concealed a gap")
 	}
 }
@@ -97,12 +97,43 @@ func TestHLSDurationBudget(t *testing.T) {
 	}
 	const playlist = "#EXTM3U\n#EXTINF:6.016,\n000000.ts\n#EXTINF:%s,\n000001.ts\n#EXT-X-ENDLIST\n"
 	s.outputs[0].playlist = []byte(fmt.Sprintf(playlist, "0.021"))
-	if _, _, err := s.outputs[0].validate(s.maxSeconds); err != nil {
+	if _, err := s.outputs[0].validate(s.maxSeconds); err != nil {
 		t.Fatal("rejected normal AAC padding", err)
 	}
 	s.outputs[0].playlist = []byte(fmt.Sprintf(playlist, "1.021"))
-	if _, _, err := s.outputs[0].validate(s.maxSeconds); err != rejected("duration_limit") {
+	if _, err := s.outputs[0].validate(s.maxSeconds); err != rejected("duration_limit") {
 		t.Fatal("accepted an over-budget playlist", err)
+	}
+}
+
+func TestHLSBandwidth(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		seconds       []float64
+		packets       []int
+		peak, average int
+	}{
+		{"short tail with preceding segment", []float64{6, 6, 0.04}, []int{1, 2, 1}, 748, 500},
+		{"earlier peak", []float64{6, 6, 1}, []int{5, 1, 1}, 1254, 810},
+		{"half target qualifies alone", []float64{6, 6, 3}, []int{4, 2, 3}, 1504, 903},
+		{"pair exceeds window", []float64{6, 6, 6.016, 2.99}, []int{5, 1, 1, 7}, 1254, 1003},
+		{"AAC padding", []float64{6.016, 0.021}, []int{24, 1}, 6229, 6229},
+		{"one frame", []float64{0.041667}, []int{4}, 144383, 144383},
+	} {
+		var playlist strings.Builder
+		playlist.WriteString("#EXTM3U\n")
+		sizes := make(map[int]int)
+		for i, seconds := range tc.seconds {
+			fmt.Fprintf(&playlist, "#EXTINF:%.6f,\n%06d.ts\n", seconds, i)
+			sizes[i] = tc.packets[i] * 188
+		}
+		playlist.WriteString("#EXT-X-ENDLIST\n")
+		s := hlsSink{outputs: []variantOutput{{playlist: []byte(playlist.String()), segmentBytes: sizes}}}
+		master, err := s.master([]variant{{}}, true)
+		want := fmt.Sprintf("#EXT-X-STREAM-INF:BANDWIDTH=%d,AVERAGE-BANDWIDTH=%d,", tc.peak, tc.average)
+		if err != nil || !strings.Contains(string(master), want) {
+			t.Errorf("%s: wanted %s, got %q, err %v", tc.name, want, master, err)
+		}
 	}
 }
 
@@ -112,7 +143,7 @@ func TestHLSAlignment(t *testing.T) {
 		{playlist: []byte(playlist), segmentBytes: map[int]int{0: 188, 1: 188}},
 		{playlist: []byte(playlist), segmentBytes: map[int]int{0: 376, 1: 376}},
 	}}
-	variants := []variant{{854, 480, 800}, {1280, 720, 1800}}
+	variants := []variant{{width: 854, height: 480}, {width: 1280, height: 720}}
 	if _, err := s.master(variants, false); err != nil {
 		t.Fatal(err)
 	}

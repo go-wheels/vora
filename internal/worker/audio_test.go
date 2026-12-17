@@ -172,18 +172,20 @@ func TestAudioFFmpeg(t *testing.T) {
 	})
 	for _, tc := range []struct {
 		file, encoder, mime string
-		rate                int
+		rate, channels      int
 	}{
-		{"tone.wav", "pcm_s16le", "audio/wav", 44100},
-		{"tone.flac", "flac", "audio/flac", 44100},
-		{"tone.m4a", "aac", "audio/mp4", 44100},
-		{"cover.m4a", "aac", "audio/mp4", 44100},
-		{"tone.aac", "aac", "audio/aac", 44100},
-		{"bare.mp3", "libmp3lame", "audio/mpeg", 44100},
-		{"cover.mp3", "libmp3lame", "audio/mpeg", 44100},
-		{"tone.ogg", "libopus", "audio/ogg", 48000},
-		{"tone.webm", "libopus", "audio/webm", 48000},
-		{"recording.webm", "libopus", "audio/webm", 48000},
+		{"tone.wav", "pcm_s16le", "audio/wav", 44100, 1},
+		{"stereo.wav", "pcm_s16le", "audio/wav", 44100, 2},
+		{"surround.wav", "pcm_s16le", "audio/wav", 44100, 6},
+		{"tone.flac", "flac", "audio/flac", 44100, 1},
+		{"tone.m4a", "aac", "audio/mp4", 44100, 1},
+		{"cover.m4a", "aac", "audio/mp4", 44100, 1},
+		{"tone.aac", "aac", "audio/aac", 44100, 1},
+		{"bare.mp3", "libmp3lame", "audio/mpeg", 44100, 1},
+		{"cover.mp3", "libmp3lame", "audio/mpeg", 44100, 1},
+		{"tone.ogg", "libopus", "audio/ogg", 48000, 1},
+		{"tone.webm", "libopus", "audio/webm", 48000, 1},
+		{"recording.webm", "libopus", "audio/webm", 48000, 1},
 	} {
 		t.Run(tc.file, func(t *testing.T) {
 			// The FC image decodes MP3 and Opus without their external encoders.
@@ -202,7 +204,7 @@ func TestAudioFFmpeg(t *testing.T) {
 				args = append(args, "-f", "lavfi", "-i", "testsrc2=s=32x32:r=1:d=1",
 					"-map", "0:a", "-map", "1:v", "-c:v", "mjpeg", "-disposition:v", "attached_pic")
 			}
-			args = append(args, "-c:a", tc.encoder, "-ar", fmt.Sprint(tc.rate), path)
+			args = append(args, "-c:a", tc.encoder, "-ar", fmt.Sprint(tc.rate), "-ac", fmt.Sprint(tc.channels), path)
 			if out, err := exec.CommandContext(ctx, "ffmpeg", args...).CombinedOutput(); err != nil {
 				t.Fatalf("fixture: %v %s", err, out)
 			}
@@ -221,7 +223,7 @@ func TestAudioFFmpeg(t *testing.T) {
 				t.Fatal(err)
 			}
 			if r.Kind != protocol.KindAudio || r.Width != 0 || r.Height != 0 || r.MIME != tc.mime ||
-				r.Channels != 1 || r.SampleRate != tc.rate || r.Duration < 6 || r.Duration > 8 || r.Size != src.size {
+				r.Channels != tc.channels || r.SampleRate != tc.rate || r.Duration < 6 || r.Duration > 8 || r.Size != src.size {
 				t.Fatalf("unexpected audio metadata %+v", r)
 			}
 			task := protocol.Task{Kind: "transcode", MediaKind: r.Kind, Version: strings.Repeat("a", 32)}
@@ -252,12 +254,12 @@ func TestAudioFFmpeg(t *testing.T) {
 					}
 				})
 			}
-			checkAudioHLS(t, ctx, src, task)
+			checkAudioHLS(t, ctx, src, task, min(tc.channels, 2))
 		})
 	}
 }
 
-func checkAudioHLS(t *testing.T, ctx context.Context, src source, task protocol.Task) {
+func checkAudioHLS(t *testing.T, ctx context.Context, src source, task protocol.Task, wantChannels int) {
 	t.Helper()
 	prefix := "vod/" + task.Version + "/"
 	files := map[string][]byte{}
@@ -311,8 +313,8 @@ func checkAudioHLS(t *testing.T, ctx context.Context, src source, task protocol.
 			t.Fatalf("%s: %v %s", name, err, out)
 		}
 		s := probe.Streams[0]
-		if s.Codec != "aac" || s.Profile != "LC" || s.SampleRate != "48000" || s.Channels != 2 {
-			t.Fatalf("%s: unexpected audio %+v", name, s)
+		if s.Codec != "aac" || s.Profile != "LC" || s.SampleRate != "48000" || s.Channels != wantChannels {
+			t.Fatalf("%s: got %+v, want AAC-LC at 48 kHz with %d channel(s)", name, s, wantChannels)
 		}
 	}
 }

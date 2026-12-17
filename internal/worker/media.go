@@ -382,21 +382,31 @@ func parseProbe(data []byte) (mediaInfo, error) {
 	return m, nil
 }
 
-type variant struct{ width, height, kbps int }
+type variant struct {
+	width, height int
+	crf, maxKbps  int
+}
 
 func ladder(m mediaInfo) []variant {
 	if m.kind() == protocol.KindAudio {
 		// A single AAC stream has no video dimensions or video bitrate.
 		return []variant{{}}
 	}
+	tiers := [...]variant{
+		{854, 480, 22, 700},
+		{1280, 720, 20, 1600},
+		{1920, 1080, 18, 3500},
+	}
 	var out []variant
-	for _, p := range []variant{{854, 480, 800}, {1280, 720, 1800}, {1920, 1080, 3500}} {
+	for i, p := range tiers {
 		if m.height > m.width {
 			p.width, p.height = p.height, p.width
 		}
 		f := min(float64(p.width)/float64(m.width), float64(p.height)/float64(m.height))
-		if f > 1 && len(out) > 0 {
-			break
+		// Avoid resampling slide text for a near-duplicate rung (e.g.
+		// 1366x768 and 1280x720). The 1080p envelope remains a hard cap.
+		if i < len(tiers)-1 && f >= 0.9 {
+			f = 1
 		}
 		// Round to even dimensions for 4:2:0 without upscaling either axis.
 		scale := func(n int) int {
@@ -404,6 +414,9 @@ func ladder(m mediaInfo) []variant {
 		}
 		p.width, p.height = scale(m.width), scale(m.height)
 		out = append(out, p)
+		if f >= 1 {
+			break
+		}
 	}
 	return out
 }
@@ -411,13 +424,17 @@ func ladder(m mediaInfo) []variant {
 func encodeArgs(url string, m mediaInfo, variants []variant) []string {
 	args := append([]string{"-nostdin", "-xerror", "-filter_threads", "2"}, inputArgs(url)...)
 	video := m.kind() == protocol.KindVideo
+	channels, audioRate := "2", "128k"
+	if m.channels == 1 {
+		channels, audioRate = "1", "80k"
+	}
 	for i, v := range variants {
 		dest := url + variantDir(i)
 		if video {
 			args = append(args, "-map", "0:V:0")
 		}
 		if m.hasAudio() {
-			args = append(args, "-map", "0:a:0", "-c:a", "aac", "-profile:a", "aac_low", "-ac", "2", "-ar", "48000", "-b:a", "128k")
+			args = append(args, "-map", "0:a:0", "-c:a", "aac", "-profile:a", "aac_low", "-ac", channels, "-ar", "48000", "-b:a", audioRate)
 			if video {
 				// Align to the first picture, trimming early audio or filling
 				// a late start with silence. Bound padding and trim excess
@@ -432,12 +449,15 @@ func encodeArgs(url string, m mediaInfo, variants []variant) []string {
 		}
 		args = append(args, "-map_metadata", "-1", "-map_chapters", "-1")
 		if video {
-			// Discard excess frames before paying for per-variant scaling.
+			// Downscale after dropping excess frames. Capped CRF spends
+			// fewer bits on static slides and gives motion a 2 s VBV buffer.
 			args = append(args,
-				"-vf", fmt.Sprintf("setpts=PTS-STARTPTS,fps=%d,scale=%d:%d,setsar=1", m.fps, v.width, v.height),
+				"-vf", fmt.Sprintf("setpts=PTS-STARTPTS,fps=%d,scale=%d:%d:flags=lanczos,setsar=1", m.fps, v.width, v.height),
 				"-c:v", "libx264", "-pix_fmt", "yuv420p", "-profile:v", "high", "-level:v", "4.0",
-				"-preset", "veryfast", "-threads:v", "2", "-b:v", fmt.Sprintf("%dk", v.kbps),
-				"-maxrate", fmt.Sprintf("%dk", v.kbps), "-bufsize", fmt.Sprintf("%dk", 2*v.kbps),
+				"-preset", "veryfast", "-threads:v", "2", "-crf", strconv.Itoa(v.crf),
+				// Keep fine strokes and colored annotations legible against flat backgrounds.
+				"-aq-strength", "0.7", "-chromaoffset", "-2",
+				"-maxrate", fmt.Sprintf("%dk", v.maxKbps), "-bufsize", fmt.Sprintf("%dk", 2*v.maxKbps),
 				// hls.js anchors playback to the earliest DTS. Reordered
 				// frames would leave a gap before the first visible frame.
 				"-bf", "0", "-g", strconv.Itoa(segmentSeconds*m.fps), "-flags", "+cgop", "-sc_threshold", "0")

@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,53 @@ func memory(data []byte) source {
 	return source{int64(len(data)), func(ctx context.Context, start, end int64) (io.ReadCloser, error) {
 		return io.NopCloser(bytes.NewReader(data[start:end])), nil
 	}}
+}
+
+func TestVideoLadder(t *testing.T) {
+	for _, tc := range []struct {
+		w, h int
+		want [][2]int
+	}{
+		{641, 359, [][2]int{{640, 358}}},
+		{854, 480, [][2]int{{854, 480}}},
+		{1024, 768, [][2]int{{640, 480}, {1024, 768}}},
+		{1280, 800, [][2]int{{768, 480}, {1280, 800}}},
+		{1366, 768, [][2]int{{854, 480}, {1366, 768}}},
+		{1600, 900, [][2]int{{854, 480}, {1280, 720}, {1600, 900}}},
+		{3840, 2160, [][2]int{{854, 480}, {1280, 720}, {1920, 1080}}},
+		{1080, 1920, [][2]int{{480, 854}, {720, 1280}, {1080, 1920}}},
+		{1920, 1200, [][2]int{{768, 480}, {1152, 720}, {1728, 1080}}},
+	} {
+		var got [][2]int
+		for _, v := range ladder(mediaInfo{width: tc.w, height: tc.h}) {
+			got = append(got, [2]int{v.width, v.height})
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%dx%d: got %v, want %v", tc.w, tc.h, got, tc.want)
+		}
+	}
+}
+
+func TestCourseRateControl(t *testing.T) {
+	m := mediaInfo{width: 1920, height: 1080, fps: 25, channels: 1, sampleRate: 44100, duration: 8}
+	args := encodeArgs("http://localhost/", m, ladder(m))
+	for flag, want := range map[string]string{
+		"-b:v":     "",
+		"-crf":     "22 20 18",
+		"-maxrate": "700k 1600k 3500k",
+		"-bufsize": "1400k 3200k 7000k",
+		"-b:a":     "80k 80k 80k",
+	} {
+		var values []string
+		for i, arg := range args {
+			if arg == flag {
+				values = append(values, args[i+1])
+			}
+		}
+		if got := strings.Join(values, " "); got != want {
+			t.Errorf("%s: got %q, want %q", flag, got, want)
+		}
+	}
 }
 
 func TestVerification(t *testing.T) {
@@ -88,14 +136,19 @@ func fixture(t *testing.T, ctx context.Context, size string, fps int, audio, rot
 func segmentStart(t *testing.T, ctx context.Context, data []byte, fps int, audio, first bool) [2]int64 {
 	t.Helper()
 	cmd := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-f", "mpegts", "-show_entries",
-		"stream=codec_name,r_frame_rate,start_pts:packet=stream_index,dts,pts,flags", "-of", "json", "-i", "pipe:0")
+		"stream=codec_name,profile,level,pix_fmt,r_frame_rate,sample_rate,channels,start_pts:packet=stream_index,dts,pts,flags", "-of", "json", "-i", "pipe:0")
 	cmd.Stdin = bytes.NewReader(data)
 	out, err := cmd.Output()
 	var info struct {
 		Streams []struct {
-			Codec string `json:"codec_name"`
-			FPS   string `json:"r_frame_rate"`
-			Start *int64 `json:"start_pts"`
+			Codec      string `json:"codec_name"`
+			Profile    string
+			Level      int
+			PixelFmt   string `json:"pix_fmt"`
+			FPS        string `json:"r_frame_rate"`
+			SampleRate string `json:"sample_rate"`
+			Channels   int
+			Start      *int64 `json:"start_pts"`
 		}
 		Packets []struct {
 			Index    int `json:"stream_index"`
@@ -111,7 +164,8 @@ func segmentStart(t *testing.T, ctx context.Context, data []byte, fps int, audio
 		t.Fatalf("cannot probe expected streams: %v", err)
 	}
 	v := info.Streams[0]
-	if v.Codec != "h264" || v.FPS != fmt.Sprintf("%d/1", fps) || v.Start == nil {
+	if v.Codec != "h264" || v.Profile != "High" || v.Level != 40 || v.PixelFmt != "yuv420p" ||
+		v.FPS != fmt.Sprintf("%d/1", fps) || v.Start == nil {
 		t.Fatalf("unexpected video stream: %+v", v)
 	}
 	// hls.js uses the earliest DTS as time zero. TS itself can start at a
@@ -129,7 +183,7 @@ func segmentStart(t *testing.T, ctx context.Context, data []byte, fps int, audio
 	start := [2]int64{*v.Start}
 	if audio {
 		a := info.Streams[1]
-		if a.Codec != "aac" || a.Start == nil {
+		if a.Codec != "aac" || a.Profile != "LC" || a.SampleRate != "48000" || a.Channels != 1 || a.Start == nil {
 			t.Fatalf("unexpected audio stream: %+v", a)
 		}
 		start[1] = *a.Start
@@ -290,6 +344,7 @@ func TestFFmpeg(t *testing.T) {
 		{"1280x720", "24", "1280x720", 1, true, false, 2, 4},
 		{"1280x720", "7.25", "1280x720", 12, true, false, 2, 2},
 		{"1280x720", "7.25", "1280x720", 24, true, false, 2, 2},
+		{"1366x768", "1", "1366x768", 25, true, false, 2, 1},
 		{"1920x1080", "1", "1920x1080", 60, false, false, 3, 1},
 		{"640x360", "1", "360x640", 12, false, true, 1, 1},
 	} {

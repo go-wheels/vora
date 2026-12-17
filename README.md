@@ -23,8 +23,8 @@ FC 根据已合并的原件内容和媒体流确定类型。上传方只提供�
 
 | Go 的 `Asset.Kind` | JSON / SDK 的 `kind` | 处理与分发 |
 | --- | --- | --- |
-| `vora.KindAudio` | `audio` | MP3、WAV、FLAC、AAC（ADTS）、M4A、Ogg/Opus、纯音频 WebM 等。生成一档 AAC-LC HLS，目标 128 kbps、48 kHz、双声道。内嵌专辑图片不参与转码 |
-| `vora.KindVideo` | `video` | 有画面的视频，含无声视频。生成 H.264 HLS 和 JPEG 封面。首条音轨转为 AAC，按画面时长补静音或裁去音频尾部，保留完整原件 |
+| `vora.KindAudio` | `audio` | MP3、WAV、FLAC、AAC（ADTS）、M4A、Ogg/Opus、纯音频 WebM 等。生成一档 48 kHz AAC-LC HLS。单声道保留单声道，目标 80 kbps。其余输出双声道，目标 128 kbps。忽略内嵌专辑图片 |
+| `vora.KindVideo` | `video` | 生成最多三档 H.264 HLS 和 JPEG 封面。[课程转码配方](deploy/fc/README.md#课程转码参数)按画面复杂度分配码率，最高 1080p，保留常见录屏的原尺寸。首条音轨按上述 AAC 规格编码，按画面时长补静音或裁尾。支持无声视频 |
 | `vora.KindFile` | `file` | 通用附件，仅分发原件。图片和文档暂不单独分类、处理或预览 |
 
 `duration`（秒）、`width`、`height`、`sampleRate`（Hz）和 `channels` 描述原件，缺少的属性为 0。音频和视频共用 `vod/` 目录规则、播放授权与续签机制。所有类型都支持原件下载、去重、业务引用和回收，只有视频可签发封面地址。
