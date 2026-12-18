@@ -158,7 +158,7 @@ return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 | `MaxProofsPerHour`、`ProofBytesPerHour` | 100 次、50 GiB | 每个空间中的单个主体，超额回到正常上传 |
 | `SpaceQuotaBytes` | 0，表示不限 | 每个空间按逻辑原件大小计量，含回收站与上传预留 |
 | `TrashTTL` | 30 天 | 恢复后保持下架，重新发布需具备可用产物 |
-| `Profile` | `hls-v5` | 标识同一套[转码配方](../deploy/fc/README.md#课程转码参数)，最长 128 字节，切换前先排空旧任务 |
+| `Profile` | `hls-v6` | 标识同一套[转码配方](../deploy/fc/README.md#课程转码参数)，最长 128 字节，切换前先排空旧任务 |
 | `PollInterval` | 2 秒 | 空闲领取与初始轮询间隔，长转码会降低查询频率 |
 
 共用同一个 schema 的实例应设置相同的配额与限额。名额或容量不足时，宿主会尝试清理一批过期会话再复核。正在合并或校验的会话继续预留容量。物理原件按可信摘要与大小去重。

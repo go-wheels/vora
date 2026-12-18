@@ -56,7 +56,7 @@ type Task struct {
 var digest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // DefaultProfile identifies the encoding recipe shared by the host and FC.
-const DefaultProfile = "hls-v5"
+const DefaultProfile = "hls-v6"
 
 func ValidProfile(s string) bool {
 	return len(s) <= 128 && utf8.ValidString(s) && !strings.ContainsRune(s, 0) && strings.TrimSpace(s) != ""

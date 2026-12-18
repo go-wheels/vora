@@ -56,7 +56,7 @@ func TestVideoLadder(t *testing.T) {
 
 func TestCourseRateControl(t *testing.T) {
 	m := mediaInfo{width: 1920, height: 1080, fps: 25, channels: 1, sampleRate: 44100, duration: 8}
-	args := encodeArgs("http://localhost/", m, ladder(m))
+	args := encodeArgs("http://localhost/", m, ladder(m), loudness{})
 	for flag, want := range map[string]string{
 		"-b:v":     "",
 		"-crf":     "22 20 18",
@@ -204,6 +204,7 @@ func TestFFmpeg(t *testing.T) {
 			t.Skip(tool + " unavailable")
 		}
 	}
+	t.Run("video_loudness", checkVideoLoudness)
 	for _, tc := range []struct {
 		videoDelay, audioDelay string
 		toneStart              float64
@@ -218,7 +219,7 @@ func TestFFmpeg(t *testing.T) {
 			// relative to the first picture must survive normalization.
 			input, err := exec.CommandContext(ctx, "ffmpeg", "-v", "error", "-nostdin",
 				"-itsoffset", tc.videoDelay, "-f", "lavfi", "-i", "testsrc2=s=320x180:r=24:d=2",
-				"-itsoffset", tc.audioDelay, "-f", "lavfi", "-i", "sine=r=44100:d=1.5,adelay=500",
+				"-itsoffset", tc.audioDelay, "-f", "lavfi", "-i", "sine=r=44100:d=1.5,volume='if(eq(n,32),7,0.4)':eval=frame,adelay=500",
 				"-c:v", "libx264", "-c:a", "pcm_s16le", "-f", "matroska", "pipe:1").Output()
 			if err != nil {
 				t.Fatal(err)

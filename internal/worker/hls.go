@@ -148,7 +148,14 @@ func (h handler) transcode(ctx context.Context, src source, version string, m me
 	var cover []byte
 	err := relay(ctx, src, s.receive, func(ctx context.Context, url string) error {
 		var err error
-		cover, err = runTool(ctx, "ffmpeg", encodeArgs(url, m, variants))
+		var levels loudness
+		if m.hasAudio() {
+			levels, err = measureLoudness(ctx, url, m, h.maxSeconds)
+			if err != nil {
+				return err
+			}
+		}
+		cover, err = runTool(ctx, "ffmpeg", encodeArgs(url, m, variants, levels))
 		return err
 	})
 	if err != nil {

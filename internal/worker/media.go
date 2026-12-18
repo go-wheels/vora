@@ -421,12 +421,23 @@ func ladder(m mediaInfo) []variant {
 	return out
 }
 
-func encodeArgs(url string, m mediaInfo, variants []variant) []string {
+func encodeArgs(url string, m mediaInfo, variants []variant, levels loudness) []string {
 	args := append([]string{"-nostdin", "-xerror", "-filter_threads", "2"}, inputArgs(url)...)
 	video := m.kind() == protocol.KindVideo
-	channels, audioRate := "2", "128k"
-	if m.channels == 1 {
-		channels, audioRate = "1", "80k"
+	audioRate := "128k"
+	if m.hasAudio() {
+		if m.channels == 1 {
+			audioRate = "80k"
+		}
+		// Share the same normalized samples and limiter state across all rungs.
+		filter := "[0:a:0]" + m.audioFilter() + "," + levels.normalization()
+		if len(variants) > 1 {
+			filter += ",asplit=" + strconv.Itoa(len(variants))
+		}
+		for i := range variants {
+			filter += fmt.Sprintf("[a%d]", i)
+		}
+		args = append(args, "-filter_complex_threads", "2", "-filter_complex", filter)
 	}
 	for i, v := range variants {
 		dest := url + variantDir(i)
@@ -434,17 +445,11 @@ func encodeArgs(url string, m mediaInfo, variants []variant) []string {
 			args = append(args, "-map", "0:V:0")
 		}
 		if m.hasAudio() {
-			args = append(args, "-map", "0:a:0", "-c:a", "aac", "-profile:a", "aac_low", "-ac", channels, "-ar", "48000", "-b:a", audioRate)
+			args = append(args, "-map", fmt.Sprintf("[a%d]", i), "-c:a", "aac", "-profile:a", "aac_low", "-ar", "48000", "-b:a", audioRate)
 			if video {
-				// Align to the first picture, trimming early audio or filling
-				// a late start with silence. Bound padding and trim excess
-				// audio explicitly: the HLS muxer can queue it past video EOF.
-				first := math.Round(m.videoOffset * float64(m.sampleRate))
-				filter := fmt.Sprintf("aresample=48000:first_pts=%.0f,asetpts=PTS-STARTPTS,"+
-					"apad=whole_dur=%.6f,atrim=end=%.6f", first, m.duration, m.duration)
 				// TS cannot signal AAC priming. Drop only the encoder's
 				// leading packet so playback starts at the first video frame.
-				args = append(args, "-af", filter, "-shortest", "-bsf:a", "noise=drop=not(n)")
+				args = append(args, "-shortest", "-bsf:a", "noise=drop=not(n)")
 			}
 		}
 		args = append(args, "-map_metadata", "-1", "-map_chapters", "-1")
